@@ -54,6 +54,13 @@ DEFAULT_RESOLUTION = "720p"
 DEFAULT_TIMEOUT_SECONDS = 240
 DEFAULT_POLL_INTERVAL_SECONDS = 5
 
+# Reliability knobs (kept as module constants so tests can monkeypatch them to
+# 0 and avoid real sleeps).
+SUBMIT_RETRIES = 3              # transient POST failures (network / 429 / 5xx)
+POLL_ERROR_TOLERANCE = 4       # consecutive transient GET failures before abort
+MAX_GENERATION_ATTEMPTS = 2    # whole-job retries on a failed/timed-out generation
+RETRY_BACKOFF_BASE_SECONDS = 2.0
+
 VALID_ASPECT_RATIOS = {"1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"}
 VALID_RESOLUTIONS = {"480p", "720p"}
 MAX_REFERENCE_IMAGES = 7
@@ -187,27 +194,52 @@ def _resolve_model_for_modality(
     return requested or DEFAULT_TEXT_TO_VIDEO_MODEL
 
 
+def _retryable_status(status_code: int) -> bool:
+    """429 (rate limit) and 5xx are transient; 4xx (auth, bad request) are not."""
+    return status_code == 429 or status_code >= 500
+
+
 async def _submit(
     client: httpx.AsyncClient,
     payload: Dict[str, Any],
     *,
     api_key: str,
     base_url: str,
+    retries: int = SUBMIT_RETRIES,
 ) -> str:
     """POST to /videos/generations — xAI's only public endpoint for our
-    text-to-video and image-to-video surface."""
-    response = await client.post(
-        f"{base_url}/videos/generations",
-        headers={**_xai_headers(api_key), "x-idempotency-key": str(uuid.uuid4())},
-        json=payload,
-        timeout=60,
-    )
-    response.raise_for_status()
-    body = response.json()
-    request_id = body.get("request_id")
-    if not request_id:
-        raise RuntimeError("xAI video response did not include request_id")
-    return request_id
+    text-to-video and image-to-video surface.
+
+    Retries transient failures (network errors, timeouts, 429, 5xx) with
+    exponential backoff. A reused idempotency key across retries lets xAI
+    de-dupe a request that actually landed despite a transport error. Raises
+    on non-retryable 4xx and after the retry budget is spent.
+    """
+    idempotency_key = str(uuid.uuid4())
+    last_exc: Optional[Exception] = None
+    for attempt in range(retries):
+        try:
+            response = await client.post(
+                f"{base_url}/videos/generations",
+                headers={**_xai_headers(api_key), "x-idempotency-key": idempotency_key},
+                json=payload,
+                timeout=60,
+            )
+            response.raise_for_status()
+            body = response.json()
+            request_id = body.get("request_id")
+            if not request_id:
+                raise RuntimeError("xAI video response did not include request_id")
+            return request_id
+        except httpx.HTTPStatusError as exc:
+            if not _retryable_status(exc.response.status_code):
+                raise  # auth / bad request — caller surfaces it, no retry
+            last_exc = exc
+        except (httpx.TransportError, httpx.TimeoutException, RuntimeError) as exc:
+            last_exc = exc
+        if attempt < retries - 1:
+            await asyncio.sleep(RETRY_BACKOFF_BASE_SECONDS * (2 ** attempt))
+    raise last_exc if last_exc else RuntimeError("xAI submit failed")
 
 
 async def _poll(
@@ -218,19 +250,32 @@ async def _poll(
     base_url: str,
     timeout_seconds: int,
     poll_interval: int,
+    error_tolerance: int = POLL_ERROR_TOLERANCE,
 ) -> Dict[str, Any]:
     elapsed = 0.0
     last_status = "queued"
+    consecutive_errors = 0
     while elapsed < timeout_seconds:
-        response = await client.get(
-            f"{base_url}/videos/{request_id}",
-            headers=_xai_headers(api_key),
-            timeout=30,
-        )
-        response.raise_for_status()
-        body = response.json()
-        last_status = (body.get("status") or "").lower()
+        try:
+            response = await client.get(
+                f"{base_url}/videos/{request_id}",
+                headers=_xai_headers(api_key),
+                timeout=30,
+            )
+            response.raise_for_status()
+            body = response.json()
+            consecutive_errors = 0
+        except (httpx.HTTPStatusError, httpx.TransportError, httpx.TimeoutException) as exc:
+            # A transient hiccup mid-poll shouldn't sink a job that's still
+            # rendering — tolerate a few in a row before giving up.
+            consecutive_errors += 1
+            if consecutive_errors >= error_tolerance:
+                return {"status": "error", "body": {"message": f"polling failed: {exc}"}}
+            await asyncio.sleep(poll_interval)
+            elapsed += poll_interval
+            continue
 
+        last_status = (body.get("status") or "").lower()
         if last_status == "done":
             return {"status": "done", "body": body}
         if last_status in {"failed", "error", "expired", "cancelled"}:
@@ -414,80 +459,108 @@ class XAIVideoGenProvider(VideoGenProvider):
         if refs:
             payload["reference_images"] = refs
 
+        # Whole-job retry: a failed/timed-out generation is retried up to
+        # MAX_GENERATION_ATTEMPTS with backoff. Auth / bad-request (4xx) and
+        # intentional terminal states (expired/cancelled) are NOT retried.
+        last_failure = "unknown error"
         async with httpx.AsyncClient() as client:
-            try:
-                request_id = await _submit(
-                    client, payload, api_key=api_key, base_url=base_url
-                )
-            except httpx.HTTPStatusError as exc:
-                detail = ""
+            for attempt in range(1, MAX_GENERATION_ATTEMPTS + 1):
                 try:
-                    detail = exc.response.text[:500]
-                except Exception:
-                    pass
-                return error_response(
-                    error=f"xAI submit failed ({exc.response.status_code}): {detail or exc}",
-                    error_type="api_error",
-                    provider="xai",
-                    model=resolved_model,
-                    prompt=prompt,
-                )
+                    request_id = await _submit(
+                        client, payload, api_key=api_key, base_url=base_url
+                    )
+                except httpx.HTTPStatusError as exc:
+                    # Non-retryable 4xx (auth / bad request) — surface at once.
+                    detail = ""
+                    try:
+                        detail = exc.response.text[:500]
+                    except Exception:
+                        pass
+                    return error_response(
+                        error=f"xAI submit failed ({exc.response.status_code}): {detail or exc}",
+                        error_type="api_error",
+                        provider="xai",
+                        model=resolved_model,
+                        prompt=prompt,
+                    )
+                except Exception as exc:
+                    # Transient failure that survived _submit's own retries.
+                    last_failure = f"submit failed: {exc}"
+                else:
+                    poll_result = await _poll(
+                        client, request_id,
+                        api_key=api_key, base_url=base_url,
+                        timeout_seconds=DEFAULT_TIMEOUT_SECONDS,
+                        poll_interval=DEFAULT_POLL_INTERVAL_SECONDS,
+                    )
+                    status = poll_result["status"]
+                    body = poll_result["body"]
 
-            poll_result = await _poll(
-                client, request_id,
-                api_key=api_key, base_url=base_url,
-                timeout_seconds=DEFAULT_TIMEOUT_SECONDS,
-                poll_interval=DEFAULT_POLL_INTERVAL_SECONDS,
-            )
+                    if status == "done":
+                        video = body.get("video") or {}
+                        url = video.get("url")
+                        if not url:
+                            return error_response(
+                                error="xAI video generation completed without a video URL",
+                                error_type="empty_response",
+                                provider="xai",
+                                model=body.get("model") or resolved_model,
+                                prompt=prompt,
+                            )
+                        extra: Dict[str, Any] = {
+                            "request_id": request_id,
+                            "resolution": normalized_resolution,
+                        }
+                        if attempt > 1:
+                            extra["attempts"] = attempt
+                        if body.get("usage"):
+                            extra["usage"] = body["usage"]
+                        return success_response(
+                            video=url,
+                            model=body.get("model") or resolved_model,
+                            prompt=prompt,
+                            modality=modality_used,
+                            aspect_ratio=normalized_aspect_ratio,
+                            duration=video.get("duration") or clamped_duration,
+                            provider="xai",
+                            extra=extra,
+                        )
 
-        status = poll_result["status"]
-        body = poll_result["body"]
+                    if status in {"expired", "cancelled"}:
+                        # Terminal and intentional — don't burn retries on it.
+                        message = (
+                            (body.get("error", {}) or {}).get("message")
+                            or body.get("message")
+                            or f"xAI video generation ended with status '{status}'"
+                        )
+                        return error_response(
+                            error=message,
+                            error_type=f"xai_{status}",
+                            provider="xai",
+                            model=resolved_model,
+                            prompt=prompt,
+                        )
 
-        if status == "done":
-            video = body.get("video") or {}
-            url = video.get("url")
-            if not url:
-                return error_response(
-                    error="xAI video generation completed without a video URL",
-                    error_type="empty_response",
-                    provider="xai",
-                    model=body.get("model") or resolved_model,
-                    prompt=prompt,
-                )
-            extra: Dict[str, Any] = {
-                "request_id": request_id,
-                "resolution": normalized_resolution,
-            }
-            if body.get("usage"):
-                extra["usage"] = body["usage"]
-            return success_response(
-                video=url,
-                model=body.get("model") or resolved_model,
-                prompt=prompt,
-                modality=modality_used,
-                aspect_ratio=normalized_aspect_ratio,
-                duration=video.get("duration") or clamped_duration,
-                provider="xai",
-                extra=extra,
-            )
+                    # failed / error / timeout → retryable
+                    if status == "timeout":
+                        last_failure = f"timed out after {DEFAULT_TIMEOUT_SECONDS}s"
+                    else:
+                        last_failure = (
+                            (body.get("error", {}) or {}).get("message")
+                            or body.get("message")
+                            or f"status '{status}'"
+                        )
 
-        if status == "timeout":
-            return error_response(
-                error=f"Timed out waiting for video generation after {DEFAULT_TIMEOUT_SECONDS}s",
-                error_type="timeout",
-                provider="xai",
-                model=resolved_model,
-                prompt=prompt,
-            )
+                # Reached only on a retryable failure; back off then retry.
+                if attempt < MAX_GENERATION_ATTEMPTS:
+                    await asyncio.sleep(RETRY_BACKOFF_BASE_SECONDS * attempt)
 
-        message = (
-            (body.get("error", {}) or {}).get("message")
-            or body.get("message")
-            or f"xAI video generation ended with status '{status}'"
-        )
         return error_response(
-            error=message,
-            error_type=f"xai_{status}",
+            error=(
+                f"xAI video generation failed after {MAX_GENERATION_ATTEMPTS} "
+                f"attempt(s): {last_failure}"
+            ),
+            error_type="exhausted",
             provider="xai",
             model=resolved_model,
             prompt=prompt,

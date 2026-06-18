@@ -116,15 +116,36 @@ video:
 - `ffprobe` (for clip duration auto-detection) and a full `ffmpeg`.
 - First render downloads a headless Chromium shell (one-time, ~1 min).
 
+## Resolution & the 720p cap
+
+Grok Imagine generates at **480p/720p only** — a model limit. You usually don't
+need to do anything about it: `video_compose` renders the final master at the
+composition size (1080p by default), and compositing **scales the 720p source
+clips up to fill** during the render. So the delivered file is already a 1080p
+(or 9:16/4K) master with eased motion baked in — good enough for most uses.
+
+For genuinely crisp upscaling beyond bilinear, a dedicated pass is the
+follow-up:
+
+- **Real-ESRGAN** super-resolution (720p → 1080p/4K) as a post-compose step.
+  Not yet wired — `realesrgan-ncnn-vulkan` isn't installed; add it + a
+  post-pass before relying on true 4K detail.
+- **RIFE/FILM** frame interpolation to smooth and bump fps on short clips.
+- Both are deliberately out of scope for v1; add them as a post-compose pass on
+  the rendered master.
+
+## Reliability (generation)
+
+`video_generate` now **pre-flights** before a long job: if the backend isn't
+enabled or not signed in, it returns an immediate, clear "not set up" instead of
+failing after a wait. Transient submit/poll hiccups retry with backoff, and a
+failed/timed-out generation is retried once. The ~15s clip cap is surfaced in
+the tool description — plan N shots and stitch (see `plan_shots` in
+`tools/video_generation_tool.py`).
+
 ## Iterating on the look
 
 All visual logic lives in the Remotion project (`studio/src`), not the tool, so
 the look can evolve without changing the tool surface. To preview interactively:
 `cd studio && npm run studio`. To tune motion/transition feel, edit
 `src/components/KenBurns.tsx` and `src/Edit.tsx`.
-
-## Future enhancers (not yet wired)
-
-- **Real-ESRGAN** upscale (Grok caps at 720p) → 1080p/4K masters.
-- **RIFE/FILM** frame interpolation to smooth and bump fps on short clips.
-- These are deliberately out of scope for v1; add them as a post-compose pass.
