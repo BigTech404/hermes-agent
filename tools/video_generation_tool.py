@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from typing import Any, Dict, List, Optional
 
 from agent.video_gen_provider import (
@@ -244,25 +245,127 @@ def _resolve_active_provider():
         return None
 
 
-def _missing_provider_error(configured: Optional[str]) -> str:
+def _missing_provider_reason(configured: Optional[str]) -> str:
     if configured:
-        msg = (
+        return (
             f"video_gen.provider='{configured}' is set but no plugin "
-            f"registered that name. Run `hermes plugins list` to see "
-            f"installed video gen backends, or `hermes tools` → Video "
-            f"Generation to pick one."
+            f"registered that name. Run `hermes plugins enable video_gen/"
+            f"{configured}` (or `hermes plugins list`), or `hermes tools` → "
+            f"Video Generation to pick an installed one."
         )
-        return json.dumps(error_response(
-            error=msg, error_type="provider_not_registered",
-            provider=configured,
-        ))
-    msg = (
-        "No video generation backend is configured. Run `hermes tools` → "
-        "Video Generation to enable one (xAI, FAL, or Google Veo)."
+    return (
+        "No video generation backend is enabled. Run `hermes plugins enable "
+        "video_gen/xai` and `hermes tools` → Video Generation (xAI, FAL, or "
+        "Google Veo)."
     )
+
+
+def _missing_provider_error(configured: Optional[str]) -> str:
+    error_type = "provider_not_registered" if configured else "no_provider_configured"
     return json.dumps(error_response(
-        error=msg, error_type="no_provider_configured",
+        error=_missing_provider_reason(configured),
+        error_type=error_type,
+        provider=configured or "",
     ))
+
+
+def _not_configured_reason(provider: Any) -> str:
+    name = getattr(provider, "name", "") or "?"
+    label = getattr(provider, "display_name", "") or name
+    hint = ""
+    if name == "xai":
+        hint = (
+            " Sign in with `hermes auth add xai-oauth` (SuperGrok / Premium+) "
+            "or set XAI_API_KEY from https://console.x.ai/."
+        )
+    return (
+        f"Video backend '{label}' is enabled but not set up — no credentials "
+        f"resolved.{hint}"
+    )
+
+
+def _not_configured_error(provider: Any) -> str:
+    return json.dumps(error_response(
+        error=_not_configured_reason(provider),
+        error_type="not_configured",
+        provider=getattr(provider, "name", "") or "",
+    ))
+
+
+def _is_available_safe(provider: Any) -> bool:
+    """``is_available()`` shouldn't raise, but a flaky credential resolver
+    must read as 'not ready', never crash the pre-flight."""
+    try:
+        return bool(provider.is_available())
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.debug("video provider is_available() raised: %s", exc)
+        return False
+
+
+def preflight_video_generation() -> Dict[str, Any]:
+    """Cheap readiness check, before a long job: is a backend enabled AND are
+    its credentials resolvable?
+
+    Returns ``{"ready": bool, "provider": str, "reason": str}``. Callers (the
+    handler, the video-studio orchestration) use this to fail fast with a clear
+    message instead of spending the user's time only to error out mid-generate.
+    """
+    configured = _read_configured_video_provider()
+    provider = _resolve_active_provider()
+    if provider is None:
+        return {"ready": False, "provider": configured or "",
+                "reason": _missing_provider_reason(configured)}
+    name = getattr(provider, "name", "") or ""
+    if not _is_available_safe(provider):
+        return {"ready": False, "provider": name,
+                "reason": _not_configured_reason(provider)}
+    return {"ready": True, "provider": name, "reason": ""}
+
+
+# ---------------------------------------------------------------------------
+# Shot planning — long pieces are ALWAYS multiple clips
+# ---------------------------------------------------------------------------
+#
+# Every current video backend caps a single clip at ~15s (xAI Grok Imagine: 15s
+# hard limit). That ceiling is a MODEL limit, not something we can tune away —
+# so a longer video is produced by generating N shots of <=cap seconds and
+# stitching them with ``video_compose`` (the video-studio skill). This helper
+# turns a target duration into an even shot plan, so the cap is handled
+# explicitly and surfaced up front instead of discovered when a clip comes back
+# short.
+
+
+def plan_shots(
+    total_seconds: float,
+    max_seconds: float = 15.0,
+    min_seconds: float = 2.0,
+) -> List[float]:
+    """Split a target duration into shots each <= ``max_seconds``.
+
+    Distributes as evenly as possible (nicer pacing than [15, 15, …, leftover])
+    and avoids sub-``min_seconds`` slivers. Returns per-shot durations in
+    seconds (rounded to 0.1) summing to ~``total_seconds``. A duration within
+    the cap returns a single shot. Raises ``ValueError`` on non-positive input.
+    """
+    total = float(total_seconds)
+    if total <= 0:
+        raise ValueError("total_seconds must be positive")
+    cap = float(max_seconds)
+    if cap <= 0:
+        raise ValueError("max_seconds must be positive")
+    if total <= cap:
+        return [round(total, 1)]
+
+    n = math.ceil(total / cap)
+    # Don't carve into slivers shorter than min_seconds.
+    if min_seconds and total / n < min_seconds:
+        n = max(1, int(total // float(min_seconds)))
+    base = total / n
+    shots = [round(base, 1) for _ in range(n)]
+    # Correct rounding drift on the last shot so the sum matches the target.
+    drift = round(total - sum(shots), 1)
+    shots[-1] = round(shots[-1] + drift, 1)
+    return shots
 
 
 # ---------------------------------------------------------------------------
@@ -335,6 +438,11 @@ def _handle_video_generate(args: Dict[str, Any], **_kw: Any) -> str:
     provider = _resolve_active_provider()
     if provider is None:
         return _missing_provider_error(configured)
+
+    # Pre-flight: fail fast NOW if the backend isn't signed in, rather than
+    # after a long submit/poll. Cheap (credential resolution only).
+    if not _is_available_safe(provider):
+        return _not_configured_error(provider)
 
     # Resolve model: explicit arg wins, then config, then provider default.
     model = model_override or _read_configured_video_model() or provider.default_model()
@@ -429,7 +537,12 @@ _GENERIC_DESCRIPTION = (
     "`video` field — either an HTTP URL or an absolute file path. To show "
     "it to the user, reference that path/URL in your response using the "
     "file-delivery convention for the current platform (your platform "
-    "guidance describes how files are delivered here)."
+    "guidance describes how files are delivered here).\n"
+    "Each clip is capped at the backend's max duration (~15s for Grok "
+    "Imagine) — this is a MODEL limit. For anything longer, generate "
+    "several shots (each <= the cap) and stitch them into one piece with "
+    "the `video_compose` tool / video-studio skill; say so up front rather "
+    "than returning a clip that's shorter than the script."
 )
 
 

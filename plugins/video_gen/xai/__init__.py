@@ -53,6 +53,13 @@ DEFAULT_TIMEOUT_SECONDS = 240
 DEFAULT_POLL_INTERVAL_SECONDS = 5
 DEFAULT_EXTEND_DURATION = 6
 
+# Reliability knobs (kept as module constants so tests can monkeypatch them to
+# 0 and avoid real sleeps).
+SUBMIT_RETRIES = 3              # transient POST failures (network / 429 / 5xx)
+POLL_ERROR_TOLERANCE = 4       # consecutive transient GET failures before abort
+MAX_GENERATION_ATTEMPTS = 2    # whole-job retries on a failed/timed-out generation
+RETRY_BACKOFF_BASE_SECONDS = 2.0
+
 VALID_ASPECT_RATIOS = {"1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"}
 VALID_RESOLUTIONS = {"480p", "720p"}
 MAX_REFERENCE_IMAGES = 7
@@ -303,6 +310,11 @@ def _resolve_model_for_modality(
     return requested or DEFAULT_TEXT_TO_VIDEO_MODEL
 
 
+def _retryable_status(status_code: int) -> bool:
+    """429 (rate limit) and 5xx are transient; 4xx (auth, bad request) are not."""
+    return status_code == 429 or status_code >= 500
+
+
 async def _submit(
     client: httpx.AsyncClient,
     payload: Dict[str, Any],
@@ -310,20 +322,40 @@ async def _submit(
     api_key: str,
     base_url: str,
     endpoint: str = "generations",
+    retries: int = SUBMIT_RETRIES,
 ) -> str:
-    """POST to one of xAI's async video endpoints and return request_id."""
-    response = await client.post(
-        f"{base_url}/videos/{endpoint}",
-        headers={**_xai_headers(api_key), "x-idempotency-key": str(uuid.uuid4())},
-        json=payload,
-        timeout=60,
-    )
-    response.raise_for_status()
-    body = response.json()
-    request_id = body.get("request_id")
-    if not request_id:
-        raise RuntimeError("xAI video response did not include request_id")
-    return request_id
+    """POST to one of xAI's async video endpoints and return request_id.
+
+    Retries transient failures (network errors, timeouts, 429, 5xx) with
+    exponential backoff. A reused idempotency key across retries lets xAI
+    de-dupe a request that actually landed despite a transport error. Raises
+    on non-retryable 4xx and after the retry budget is spent.
+    """
+    idempotency_key = str(uuid.uuid4())
+    last_exc: Optional[Exception] = None
+    for attempt in range(retries):
+        try:
+            response = await client.post(
+                f"{base_url}/videos/{endpoint}",
+                headers={**_xai_headers(api_key), "x-idempotency-key": idempotency_key},
+                json=payload,
+                timeout=60,
+            )
+            response.raise_for_status()
+            body = response.json()
+            request_id = body.get("request_id")
+            if not request_id:
+                raise RuntimeError("xAI video response did not include request_id")
+            return request_id
+        except httpx.HTTPStatusError as exc:
+            if not _retryable_status(exc.response.status_code):
+                raise  # auth / bad request — caller surfaces it, no retry
+            last_exc = exc
+        except (httpx.TransportError, httpx.TimeoutException, RuntimeError) as exc:
+            last_exc = exc
+        if attempt < retries - 1:
+            await asyncio.sleep(RETRY_BACKOFF_BASE_SECONDS * (2 ** attempt))
+    raise last_exc if last_exc else RuntimeError("xAI submit failed")
 
 
 async def _poll(
@@ -334,19 +366,32 @@ async def _poll(
     base_url: str,
     timeout_seconds: int,
     poll_interval: int,
+    error_tolerance: int = POLL_ERROR_TOLERANCE,
 ) -> Dict[str, Any]:
     elapsed = 0.0
     last_status = "queued"
+    consecutive_errors = 0
     while elapsed < timeout_seconds:
-        response = await client.get(
-            f"{base_url}/videos/{request_id}",
-            headers=_xai_headers(api_key),
-            timeout=30,
-        )
-        response.raise_for_status()
-        body = response.json()
-        last_status = (body.get("status") or "").lower()
+        try:
+            response = await client.get(
+                f"{base_url}/videos/{request_id}",
+                headers=_xai_headers(api_key),
+                timeout=30,
+            )
+            response.raise_for_status()
+            body = response.json()
+            consecutive_errors = 0
+        except (httpx.HTTPStatusError, httpx.TransportError, httpx.TimeoutException) as exc:
+            # A transient hiccup mid-poll shouldn't sink a job that's still
+            # rendering — tolerate a few in a row before giving up.
+            consecutive_errors += 1
+            if consecutive_errors >= error_tolerance:
+                return {"status": "error", "body": {"message": f"polling failed: {exc}"}}
+            await asyncio.sleep(poll_interval)
+            elapsed += poll_interval
+            continue
 
+        last_status = (body.get("status") or "").lower()
         if last_status == "done":
             return {"status": "done", "body": body}
         if last_status in {"failed", "error", "expired", "cancelled"}:
