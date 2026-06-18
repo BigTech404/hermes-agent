@@ -133,12 +133,16 @@ TOOLSETS = {
 
     "video_gen": {
         "description": (
-            "Video generation tools. Single ``video_generate`` tool covers "
+            "Video generation + editing. ``video_generate`` covers "
             "text-to-video (prompt only) and image-to-video (prompt + "
-            "image_url) — the active backend auto-routes. Configure via "
-            "``hermes tools`` → Video Generation."
+            "image_url) — the active backend auto-routes. ``video_compose`` is "
+            "the editor: it stitches generated clips and/or stills into one "
+            "finished piece with eased Ken Burns, designed transitions, "
+            "captions, titles, and a narration/music bed (Remotion-backed; see "
+            "the video-studio skill). Configure generation via ``hermes tools`` "
+            "→ Video Generation."
         ),
-        "tools": ["video_generate"],
+        "tools": ["video_generate", "video_compose"],
         "includes": []
     },
 
