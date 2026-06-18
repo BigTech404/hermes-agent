@@ -1,0 +1,5 @@
+node_modules/
+out/
+# per-job asset staging the video_compose tool creates under public/
+public/_compose-*/
+.remotion/

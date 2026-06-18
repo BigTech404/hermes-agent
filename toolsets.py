@@ -138,13 +138,17 @@ TOOLSETS = {
 
     "video_gen": {
         "description": (
-            "Video generation tools. Single ``video_generate`` tool covers "
+            "Video generation + editing. ``video_generate`` covers "
             "text-to-video (prompt only) and image-to-video (prompt + "
             "image_url), plus reference-to-video. Provider-specific edit/"
-            "extend workflows may appear as separate tools. Configure via "
-            "``hermes tools`` → Video Generation."
+            "extend workflows may appear as separate tools. ``video_compose`` "
+            "is the editor: it stitches generated clips and/or stills into one "
+            "finished piece with eased Ken Burns, designed transitions, "
+            "captions, titles, and a narration/music bed (Remotion-backed; see "
+            "the video-studio skill). Configure generation via ``hermes tools`` "
+            "→ Video Generation."
         ),
-        "tools": ["video_generate", "xai_video_edit", "xai_video_extend"],
+        "tools": ["video_generate", "xai_video_edit", "xai_video_extend", "video_compose"],
         "includes": []
     },
 
