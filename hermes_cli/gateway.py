@@ -4157,38 +4157,44 @@ _PLATFORMS = [
         "key": "email",
         "label": "Email",
         "emoji": "📧",
-        "token_var": "EMAIL_ADDRESS",
+        "token_var": "NYLAS_API_KEY",
         "setup_instructions": [
-            "1. Use a dedicated email account for your Hermes agent",
-            "2. For Gmail: enable 2FA, then create an App Password at",
-            "   https://myaccount.google.com/apppasswords",
-            "3. For other providers: use your email password or app-specific password",
-            "4. IMAP must be enabled on your email account",
+            "1. Create a Nylas account and application at https://dashboard.nylas.com",
+            "2. Connect the mailbox Hermes should use (Gmail/Outlook/etc.) — this creates a 'grant'",
+            "3. Copy the application API key and the connected mailbox's grant id",
+            "4. EU data-region accounts set NYLAS_API_URI to https://api.eu.nylas.com",
         ],
         "vars": [
+            {
+                "name": "NYLAS_API_KEY",
+                "prompt": "Nylas API key",
+                "password": True,
+                "help": "Your Nylas application API key (from the Nylas dashboard).",
+            },
+            {
+                "name": "NYLAS_GRANT_ID",
+                "prompt": "Nylas grant id",
+                "password": False,
+                "help": "The connected mailbox's grant id (one inbox = one grant).",
+            },
             {
                 "name": "EMAIL_ADDRESS",
                 "prompt": "Email address",
                 "password": False,
-                "help": "The email address Hermes will use (e.g., hermes@gmail.com).",
+                "help": "The connected mailbox address (used to skip self-mail; e.g. hermes@gmail.com).",
             },
             {
-                "name": "EMAIL_PASSWORD",
-                "prompt": "Email password (or app password)",
-                "password": True,
-                "help": "For Gmail, use an App Password (not your regular password).",
-            },
-            {
-                "name": "EMAIL_IMAP_HOST",
-                "prompt": "IMAP host",
+                "name": "NYLAS_API_URI",
+                "prompt": "Nylas API region URL (optional)",
                 "password": False,
-                "help": "e.g., imap.gmail.com for Gmail, outlook.office365.com for Outlook.",
+                "help": "Default https://api.us.nylas.com; EU accounts use https://api.eu.nylas.com.",
             },
             {
-                "name": "EMAIL_SMTP_HOST",
-                "prompt": "SMTP host",
+                "name": "NYLAS_ACCOUNTS",
+                "prompt": "Extra mailboxes to manage (optional)",
                 "password": False,
-                "help": "e.g., smtp.gmail.com for Gmail, smtp.office365.com for Outlook.",
+                "help": "Other mailboxes (e.g. your Gmail accounts) the email tool can manage on demand. "
+                        "Format: name:grant_id, comma-separated, e.g. personal:grant_aaa,work:grant_bbb.",
             },
             {
                 "name": "EMAIL_ALLOWED_USERS",
@@ -4652,12 +4658,11 @@ def _platform_status(platform: dict) -> str:
             return "partially configured"
         return "not configured"
     if platform.get("key") == "email":
-        pwd = get_env_value("EMAIL_PASSWORD")
-        imap = get_env_value("EMAIL_IMAP_HOST")
-        smtp = get_env_value("EMAIL_SMTP_HOST")
-        if all([val, pwd, imap, smtp]):
+        # val is NYLAS_API_KEY (the platform's token_var); a grant id completes the pair.
+        grant = get_env_value("NYLAS_GRANT_ID")
+        if all([val, grant]):
             return "configured"
-        if any([val, pwd, imap, smtp]):
+        if any([val, grant]):
             return "partially configured"
         return "not configured"
     if platform.get("key") == "matrix":

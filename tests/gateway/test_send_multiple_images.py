@@ -410,14 +410,12 @@ class TestEmailMultiImage:
     def adapter(self):
         a = object.__new__(EmailAdapter)
         a._address = "bot@example.com"
-        a._password = "secret"
-        a._smtp_host = "smtp.example.com"
-        a._smtp_port = 587
+        a._mail = object()  # not used: _send_with_attachments is mocked below
         a._thread_context = {}
         return a
 
     def test_local_files_attached_in_single_email(self, adapter, tmp_path):
-        """3 local images → one SMTP send with 3 attachments."""
+        """3 local images → one Nylas send with 3 attachments."""
         paths = []
         for i in range(3):
             p = tmp_path / f"img_{i}.png"
@@ -427,7 +425,7 @@ class TestEmailMultiImage:
         images = [(f"file://{p}", f"alt {i}") for i, p in enumerate(paths)]
 
         with patch.object(
-            adapter, "_send_email_with_attachments", MagicMock(return_value="<msgid@x>")
+            adapter, "_send_with_attachments", AsyncMock(return_value="sent-1")
         ) as mock_send:
             _run(adapter.send_multiple_images("user@example.com", images))
 
@@ -444,7 +442,7 @@ class TestEmailMultiImage:
             ("https://x.com/b.png", "second"),
         ]
         with patch.object(
-            adapter, "_send_email_with_attachments", MagicMock(return_value="<msgid@x>")
+            adapter, "_send_with_attachments", AsyncMock(return_value="sent-1")
         ) as mock_send:
             _run(adapter.send_multiple_images("user@example.com", images))
 
@@ -456,7 +454,7 @@ class TestEmailMultiImage:
 
     def test_empty_noop(self, adapter):
         with patch.object(
-            adapter, "_send_email_with_attachments", MagicMock()
+            adapter, "_send_with_attachments", AsyncMock()
         ) as mock_send:
             _run(adapter.send_multiple_images("user@example.com", []))
         mock_send.assert_not_called()

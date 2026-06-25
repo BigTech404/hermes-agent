@@ -3790,19 +3790,18 @@ _PLATFORM_OVERRIDES: dict[str, dict[str, Any]] = {
     },
     "email": {
         "name": "Email",
-        "description": "Talk to Hermes through an IMAP/SMTP mailbox.",
+        "description": "Talk to Hermes through an email mailbox (Nylas).",
         "docs_url": "https://hermes-agent.nousresearch.com/docs/user-guide/messaging/",
         "env_vars": (
+            "NYLAS_API_KEY",
+            "NYLAS_GRANT_ID",
             "EMAIL_ADDRESS",
-            "EMAIL_PASSWORD",
-            "EMAIL_IMAP_HOST",
-            "EMAIL_SMTP_HOST",
+            "NYLAS_API_URI",
+            "NYLAS_ACCOUNTS",
         ),
         "required_env": (
-            "EMAIL_ADDRESS",
-            "EMAIL_PASSWORD",
-            "EMAIL_IMAP_HOST",
-            "EMAIL_SMTP_HOST",
+            "NYLAS_API_KEY",
+            "NYLAS_GRANT_ID",
         ),
     },
     "sms": {
@@ -3974,21 +3973,26 @@ _MESSAGING_ENV_FALLBACKS: dict[str, dict[str, Any]] = {
         "password": True,
     },
     "EMAIL_ADDRESS": {
-        "description": "Email address to send and receive from",
+        "description": "The connected mailbox address (used to skip self-mail)",
         "prompt": "Email address",
     },
-    "EMAIL_PASSWORD": {
-        "description": "Email account password or app password",
-        "prompt": "Email password",
+    "NYLAS_API_KEY": {
+        "description": "Nylas application API key (from dashboard.nylas.com)",
+        "prompt": "Nylas API key",
         "password": True,
+        "url": "https://dashboard.nylas.com",
     },
-    "EMAIL_IMAP_HOST": {
-        "description": "IMAP server host (e.g. imap.gmail.com)",
-        "prompt": "IMAP host",
+    "NYLAS_GRANT_ID": {
+        "description": "Grant id of the connected mailbox (one inbox = one grant)",
+        "prompt": "Nylas grant id",
     },
-    "EMAIL_SMTP_HOST": {
-        "description": "SMTP server host (e.g. smtp.gmail.com)",
-        "prompt": "SMTP host",
+    "NYLAS_API_URI": {
+        "description": "Nylas data-region URL (US default; EU: https://api.eu.nylas.com)",
+        "prompt": "Nylas API region URL",
+    },
+    "NYLAS_ACCOUNTS": {
+        "description": "Extra mailboxes the email tool can manage (name:grant_id, comma-separated)",
+        "prompt": "Extra mailboxes (name:grant_id,...)",
     },
     "TWILIO_ACCOUNT_SID": {
         "description": "Twilio Account SID",

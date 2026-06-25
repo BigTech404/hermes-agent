@@ -193,8 +193,8 @@ TOOLSETS = {
     },
     
     "messaging": {
-        "description": "Cross-platform messaging: send messages to Telegram, Discord, Slack, SMS, etc.",
-        "tools": ["send_message"],
+        "description": "Cross-platform messaging: send messages to Telegram, Discord, Slack, SMS, etc., and read/manage email (the `email` tool, when Nylas is configured).",
+        "tools": ["send_message", "email"],
         "includes": []
     },
 

@@ -1600,19 +1600,21 @@ def _apply_env_overrides(config: GatewayConfig) -> None:
         if hass_url:
             config.platforms[Platform.HOMEASSISTANT].extra["url"] = hass_url
 
-    # Email
+    # Email gateway *channel* — auto-reply: inbound mail runs the agent and Hermes writes back.
+    # OFF by default: Hermes is read-only on email, reading/sending on demand via the `email`
+    # tool (gated separately on NYLAS_API_KEY, so the tool works without this channel). Opt into
+    # the auto-reply channel with EMAIL_AUTOREPLY=1 (also needs the Nylas grant below).
     email_addr = os.getenv("EMAIL_ADDRESS")
-    email_pwd = os.getenv("EMAIL_PASSWORD")
-    email_imap = os.getenv("EMAIL_IMAP_HOST")
-    email_smtp = os.getenv("EMAIL_SMTP_HOST")
-    if all([email_addr, email_pwd, email_imap, email_smtp]):
+    nylas_key = os.getenv("NYLAS_API_KEY")
+    nylas_grant = os.getenv("NYLAS_GRANT_ID")
+    email_autoreply = os.getenv("EMAIL_AUTOREPLY") == "1"
+    if email_autoreply and all([nylas_key, nylas_grant]):
         if Platform.EMAIL not in config.platforms:
             config.platforms[Platform.EMAIL] = PlatformConfig()
         config.platforms[Platform.EMAIL].enabled = True
         config.platforms[Platform.EMAIL].extra.update({
-            "address": email_addr,
-            "imap_host": email_imap,
-            "smtp_host": email_smtp,
+            "address": email_addr or nylas_grant,
+            "api_uri": os.getenv("NYLAS_API_URI", "https://api.us.nylas.com"),
         })
     email_home = os.getenv("EMAIL_HOME_ADDRESS")
     if email_home and Platform.EMAIL in config.platforms:

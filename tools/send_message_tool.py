@@ -1402,36 +1402,25 @@ async def _send_signal(extra, chat_id, message, media_files=None):
 
 
 async def _send_email(extra, chat_id, message):
-    """Send via SMTP (one-shot, no persistent connection needed)."""
-    import smtplib
-    from email.mime.text import MIMEText
+    """Send via the Nylas v3 API (one connected mailbox = one grant). Replaces the old
+    one-shot SMTP path so all email — gateway replies and tool-initiated sends — goes
+    through the same unified transport."""
+    from gateway.platforms._nylas_mail import DEFAULT_API_URI, NylasMail
 
-    address = extra.get("address") or os.getenv("EMAIL_ADDRESS", "")
-    password = os.getenv("EMAIL_PASSWORD", "")
-    smtp_host = extra.get("smtp_host") or os.getenv("EMAIL_SMTP_HOST", "")
+    api_key = os.getenv("NYLAS_API_KEY", "")
+    grant_id = os.getenv("NYLAS_GRANT_ID", "")
+    if not (api_key and grant_id):
+        return {"error": "Email not configured (NYLAS_API_KEY and NYLAS_GRANT_ID required)"}
+
+    api_uri = extra.get("api_uri") or os.getenv("NYLAS_API_URI", DEFAULT_API_URI)
+    mail = NylasMail(api_key=api_key, grant_id=grant_id, api_uri=api_uri)
     try:
-        smtp_port = int(os.getenv("EMAIL_SMTP_PORT", "587"))
-    except (ValueError, TypeError):
-        smtp_port = 587
-
-    if not all([address, password, smtp_host]):
-        return {"error": "Email not configured (EMAIL_ADDRESS, EMAIL_PASSWORD, EMAIL_SMTP_HOST required)"}
-
-    try:
-        msg = MIMEText(message, "plain", "utf-8")
-        msg["From"] = address
-        msg["To"] = chat_id
-        msg["Subject"] = "Hermes Agent"
-        msg["Date"] = formatdate(localtime=True)
-
-        server = smtplib.SMTP(smtp_host, smtp_port)
-        server.starttls(context=ssl.create_default_context())
-        server.login(address, password)
-        server.send_message(msg)
-        server.quit()
-        return {"success": True, "platform": "email", "chat_id": chat_id}
+        message_id = await mail.send(to=[chat_id], subject="Hermes Agent", body=message)
+        return {"success": True, "platform": "email", "chat_id": chat_id, "message_id": message_id}
     except Exception as e:
         return _error(f"Email send failed: {e}")
+    finally:
+        await mail.aclose()
 
 
 async def _send_sms(auth_token, chat_id, message):
