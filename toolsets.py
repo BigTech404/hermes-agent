@@ -188,6 +188,14 @@ TOOLSETS = {
         "includes": []
     },
     
+    # Opt-in: NOT part of the default platform toolsets (upstream deliberately
+    # ships no agent-callable send_message — enable this toolset explicitly on
+    # profiles that should message/email on their own).
+    "messaging": {
+        "description": "Cross-platform messaging: send messages to Telegram, Discord, Slack, SMS, etc., and read/manage email (the `email` tool, when Nylas is configured).",
+        "tools": ["send_message", "email"],
+        "includes": []
+    },
 
     "file": {
         "description": "File manipulation tools: read, write, patch (with fuzzy matching), and search (content + files)",
