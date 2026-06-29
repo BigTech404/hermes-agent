@@ -32,6 +32,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -78,6 +79,14 @@ def _ffprobe() -> Optional[str]:
     return shutil.which("ffprobe") or (
         "/opt/homebrew/bin/ffprobe"
         if Path("/opt/homebrew/bin/ffprobe").exists()
+        else None
+    )
+
+
+def _ffmpeg() -> Optional[str]:
+    return shutil.which("ffmpeg") or (
+        "/opt/homebrew/bin/ffmpeg"
+        if Path("/opt/homebrew/bin/ffmpeg").exists()
         else None
     )
 
@@ -165,6 +174,132 @@ def _probe_seconds(src: str) -> Optional[float]:
         return float(out.stdout.strip())
     except Exception:
         return None
+
+
+# ---------------------------------------------------------------------------
+# Music ducking — lower the bed under narration, swell it back in the gaps
+# ---------------------------------------------------------------------------
+#
+# "Auto-ducked music" done the way an NLE does it: find where the narration
+# actually has speech (ffmpeg silencedetect), then bake a music-volume
+# automation CURVE that dips under speech and recovers in the pauses. Computing
+# the envelope here — deterministic, ffmpeg-driven — keeps the renderer cheap
+# and avoids the per-frame FFT "pumping" of doing it live in the browser. The
+# curve is handed to Remotion as ``musicVolumeKeyframes``; the composition
+# interpolates it for smooth attack/release. Any failure (no ffmpeg, unparsable
+# output) returns None and the caller falls back to a flat ``musicVolume`` — so
+# ducking can never break a render.
+
+_DUCK_TO = 0.32          # bed ducks to this fraction of full volume under speech
+_DUCK_ATTACK = 0.18      # seconds to dip down before/at speech onset
+_DUCK_RELEASE = 0.45     # seconds to recover after speech ends
+_SILENCE_NOISE_DB = -30  # quieter than this counts as silence for silencedetect
+_SILENCE_MIN_S = 0.35    # ignore silences shorter than this (within-sentence)
+
+
+def _detect_silences(audio_path: str) -> Optional[List[tuple[float, float]]]:
+    """Return ``[(start, end), …]`` silence spans in ``audio_path`` (seconds),
+    or None on failure. Parsed from ffmpeg's ``silencedetect`` filter, which
+    logs ``silence_start``/``silence_end`` to stderr. A trailing silence that
+    runs to EOF is returned with ``end=inf`` and clamped by the caller."""
+    ffmpeg = _ffmpeg()
+    p = Path(audio_path).expanduser()
+    if not ffmpeg or _is_remote(audio_path) or not p.exists():
+        return None
+    try:
+        proc = subprocess.run(
+            [ffmpeg, "-hide_banner", "-nostats", "-i", str(p),
+             "-af", f"silencedetect=noise={_SILENCE_NOISE_DB}dB:d={_SILENCE_MIN_S}",
+             "-f", "null", "-"],
+            capture_output=True, text=True, timeout=60,
+        )
+    except Exception:
+        return None
+    log = proc.stderr or ""
+    starts = [float(m) for m in re.findall(r"silence_start:\s*([0-9.]+)", log)]
+    ends = [float(m) for m in re.findall(r"silence_end:\s*([0-9.]+)", log)]
+    spans: List[tuple[float, float]] = []
+    for i, s in enumerate(starts):
+        spans.append((s, ends[i] if i < len(ends) else float("inf")))
+    return spans
+
+
+def _speech_intervals(
+    silences: Optional[List[tuple[float, float]]], total: float
+) -> List[tuple[float, float]]:
+    """Complement of the silence spans over ``[0, total]`` → speech spans."""
+    if total <= 0:
+        return []
+    spans = sorted((max(0.0, s), min(total, e)) for s, e in (silences or []))
+    speech: List[tuple[float, float]] = []
+    cursor = 0.0
+    for s, e in spans:
+        if s > cursor:
+            speech.append((cursor, min(s, total)))
+        cursor = max(cursor, e)
+        if cursor >= total:
+            break
+    if cursor < total:
+        speech.append((cursor, total))
+    return [(s, e) for s, e in speech if e - s > 1e-3]
+
+
+def _merge_intervals(
+    intervals: List[tuple[float, float]], min_gap: float
+) -> List[tuple[float, float]]:
+    """Merge intervals separated by less than ``min_gap`` so the bed doesn't bob
+    back up between rapid sentences."""
+    out: List[tuple[float, float]] = []
+    for s, e in sorted(intervals):
+        if out and s - out[-1][1] < min_gap:
+            out[-1] = (out[-1][0], max(out[-1][1], e))
+        else:
+            out.append((s, e))
+    return out
+
+
+def _duck_keyframes(
+    speech: List[tuple[float, float]],
+    total_seconds: float,
+    fps: int,
+    full: float,
+    duck_to: float = _DUCK_TO,
+    attack: float = _DUCK_ATTACK,
+    release: float = _DUCK_RELEASE,
+) -> List[Dict[str, Any]]:
+    """Build a music-volume automation curve (``[{frame, volume}, …]``) that
+    ducks the bed to ``full*duck_to`` under speech and swells back to ``full``
+    in the gaps, with ``attack``/``release`` ramps. Frames come out strictly
+    increasing so the renderer can interpolate the points directly."""
+    total_frames = max(1, round(total_seconds * fps))
+    full = round(float(full), 4)
+    duck = round(full * float(duck_to), 4)
+    if not speech or full <= 0:
+        return [{"frame": 0, "volume": full}]
+
+    # Don't release+re-attack across gaps too short to be worth it.
+    merged = _merge_intervals(speech, min_gap=attack + release)
+
+    raw: List[tuple[int, float]] = [(0, full)]
+    for s, e in merged:
+        raw.append((round(max(0.0, s - attack) * fps), full))
+        raw.append((round(s * fps), duck))
+        raw.append((round(e * fps), duck))
+        raw.append((round((e + release) * fps), full))
+    raw.append((total_frames, full))
+
+    # Clamp into range, then enforce strictly-increasing frames (interpolate
+    # requires it); on a frame collision keep the quieter value (safer duck).
+    raw = [(min(max(0, f), total_frames), v) for f, v in raw]
+    raw.sort(key=lambda k: (k[0], k[1]))
+    out: List[Dict[str, Any]] = []
+    last_f = -1
+    for f, v in raw:
+        if f == last_f:
+            continue  # sorted by (frame, volume) → first kept is the quietest
+        out.append({"frame": f, "volume": v})
+        last_f = f
+    return out
 
 
 def _motion_preset(name: str, index: int) -> Optional[Dict[str, Any]]:
@@ -307,6 +442,28 @@ def _build_spec(args: Dict[str, Any]) -> tuple[Optional[Dict[str, Any]], Optiona
         spec["music"] = str(args["music"]).strip()
     if args.get("music_volume") is not None:
         spec["musicVolume"] = float(args["music_volume"])
+
+    # Auto-duck the music bed under narration when both are present. Compute the
+    # composition's total length (shot durations minus transition overlap), find
+    # where the voice actually speaks, and bake a volume curve. Best-effort: any
+    # failure leaves the flat `musicVolume` in place.
+    if args.get("narration") and args.get("music"):
+        total_frames = 0
+        for i, s in enumerate(shots):
+            total_frames += s["durationInFrames"]
+            t = s.get("transition") or {}
+            if i > 0 and t.get("type") not in (None, "none"):
+                total_frames -= min(t["durationInFrames"], s["durationInFrames"] - 1)
+        total_seconds = max(0.0, total_frames / fps)
+        narr = str(args["narration"]).strip()
+        silences = _detect_silences(narr)
+        if silences is not None and total_seconds > 0:
+            narr_dur = _probe_seconds(narr) or total_seconds
+            speech = _speech_intervals(silences, min(narr_dur, total_seconds))
+            full = float(spec.get("musicVolume", 0.18))
+            keyframes = _duck_keyframes(speech, total_seconds, fps, full)
+            if len(keyframes) > 1:
+                spec["musicVolumeKeyframes"] = keyframes
     return spec, None
 
 
@@ -505,10 +662,24 @@ VIDEO_COMPOSE_SCHEMA: Dict[str, Any] = {
             },
             "music": {
                 "type": "string",
-                "description": "Optional path/URL to a music bed, auto-ducked under narration.",
+                "description": (
+                    "Optional path/URL to a music bed. When a `narration` track "
+                    "is also given, the bed is automatically SIDECHAIN-DUCKED "
+                    "under the voice — it drops while the narrator speaks and "
+                    "swells back in the pauses (smooth attack/release). A local "
+                    "narration file + ffmpeg are needed for the analysis; "
+                    "otherwise the bed plays at a flat `music_volume`."
+                ),
             },
             "audio_volume": {"type": "number", "description": "Narration volume 0-1 (default 1)."},
-            "music_volume": {"type": "number", "description": "Music volume 0-1 (default 0.18)."},
+            "music_volume": {
+                "type": "number",
+                "description": (
+                    "Music's full level 0-1 (default 0.18) — the level in the "
+                    "gaps / when no one is speaking. Under narration the bed "
+                    "ducks well below this automatically."
+                ),
+            },
             "background": {"type": "string", "description": "Background colour behind shots (default #000000)."},
             "transition": {"type": "string", "description": "Default transition between shots (default 'fade')."},
             "transition_duration": {"type": "number", "description": "Default transition length in seconds (default 0.5)."},
