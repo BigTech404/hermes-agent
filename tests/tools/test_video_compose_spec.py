@@ -10,7 +10,14 @@ from pathlib import Path
 
 import pytest
 
-from tools.video_compose_tool import _build_spec, _dims, _guess_type
+from tools.video_compose_tool import (
+    _build_spec,
+    _dims,
+    _duck_keyframes,
+    _guess_type,
+    _merge_intervals,
+    _speech_intervals,
+)
 
 
 def _img(tmp_path: Path, name: str = "a.png") -> str:
@@ -96,3 +103,43 @@ def test_empty_shots_rejected():
     spec, err = _build_spec({"shots": []})
     assert spec is None
     assert "non-empty" in err
+
+
+# --- music ducking -------------------------------------------------------
+
+
+def test_speech_intervals_is_silence_complement():
+    # silence at the head and in the middle → speech is everything else
+    assert _speech_intervals([(0.0, 1.0), (3.0, 4.0)], 6.0) == [(1.0, 3.0), (4.0, 6.0)]
+    # no silence → the whole track is speech
+    assert _speech_intervals([], 5.0) == [(0.0, 5.0)]
+    # a trailing silence that runs to EOF (end=inf) is clamped to total
+    assert _speech_intervals([(5.0, float("inf"))], 6.0) == [(0.0, 5.0)]
+
+
+def test_merge_intervals_collapses_small_gaps():
+    # gap 0.2 < min_gap 0.5 → merged; gap 1.0 ≥ 0.5 → kept apart
+    assert _merge_intervals([(0.0, 1.0), (1.2, 2.0)], 0.5) == [(0.0, 2.0)]
+    assert _merge_intervals([(0.0, 1.0), (2.0, 3.0)], 0.5) == [(0.0, 1.0), (2.0, 3.0)]
+
+
+def test_duck_keyframes_dips_under_speech_and_recovers():
+    kf = _duck_keyframes(
+        [(2.0, 4.0)], total_seconds=8.0, fps=30, full=0.2,
+        duck_to=0.5, attack=0.5, release=0.5,
+    )
+    frames = [k["frame"] for k in kf]
+    vols = [k["volume"] for k in kf]
+    # strictly increasing frames (the renderer interpolates and requires it)
+    assert frames == sorted(set(frames))
+    # bed is at full at the very start and ducked at its lowest under speech
+    assert kf[0] == {"frame": 0, "volume": 0.2}
+    assert min(vols) == 0.1  # 0.2 * 0.5
+    assert max(vols) == 0.2
+    # the duck region brackets the speech (2.0s..4.0s → frames 60..120)
+    ducked = {k["frame"] for k in kf if k["volume"] == 0.1}
+    assert 60 in ducked and 120 in ducked
+
+
+def test_duck_keyframes_flat_when_no_speech():
+    assert _duck_keyframes([], 5.0, 30, 0.2) == [{"frame": 0, "volume": 0.2}]

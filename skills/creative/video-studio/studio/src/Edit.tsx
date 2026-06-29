@@ -1,5 +1,5 @@
 import React from 'react';
-import {AbsoluteFill, Audio} from 'remotion';
+import {AbsoluteFill, Audio, interpolate} from 'remotion';
 import {
   linearTiming,
   springTiming,
@@ -48,6 +48,22 @@ const timingFor = (t: Transition) => {
   return linearTiming({durationInFrames: t.durationInFrames});
 };
 
+// Music volume: a static level, or — when the tool supplied a duck curve —
+// a per-frame function that interpolates the automation so the bed ramps down
+// under speech and swells back in the gaps (smooth attack/release, no stepping).
+const musicVolumeFn = (spec: EditSpec): number | ((f: number) => number) => {
+  const kf = spec.musicVolumeKeyframes;
+  if (!kf || kf.length === 0) return spec.musicVolume;
+  if (kf.length === 1) return kf[0].volume;
+  const frames = kf.map((k) => k.frame);
+  const vols = kf.map((k) => k.volume);
+  return (f: number) =>
+    interpolate(f, frames, vols, {
+      extrapolateLeft: 'clamp',
+      extrapolateRight: 'clamp',
+    });
+};
+
 export const Edit: React.FC<EditSpec> = (spec) => {
   const {shots, width, height, fps, background, captionStyle} = spec;
 
@@ -74,7 +90,9 @@ export const Edit: React.FC<EditSpec> = (spec) => {
     <AbsoluteFill style={{backgroundColor: background}}>
       <TransitionSeries>{children}</TransitionSeries>
       {spec.audio ? <Audio src={resolveSrc(spec.audio)} volume={spec.audioVolume} /> : null}
-      {spec.music ? <Audio src={resolveSrc(spec.music)} volume={spec.musicVolume} /> : null}
+      {spec.music ? (
+        <Audio src={resolveSrc(spec.music)} volume={musicVolumeFn(spec)} />
+      ) : null}
     </AbsoluteFill>
   );
 };

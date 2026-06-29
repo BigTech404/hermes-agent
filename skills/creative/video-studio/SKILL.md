@@ -41,7 +41,11 @@ This is editing, not concatenation. The difference between amateur and expert is
 - **Legible captions, always.** Burned captions track the narration. Keep them
   short (one clause), high-contrast, lower-third or bottom.
 - **Sound is half the edit.** A narration track and a quiet, ducked music bed do
-  more for "professional" than any transition.
+  more for "professional" than any transition. Pass both `narration` and `music`
+  and the bed is **auto-ducked under the voice** — the tool analyses the
+  narration for where speech actually is and bakes a volume curve that dips the
+  music while the narrator talks and swells it back in the pauses. Set
+  `music_volume` to the *full* (gap) level; the duck below it is automatic.
 
 ## The pipeline
 

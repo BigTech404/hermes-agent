@@ -84,9 +84,24 @@ export const editSpec = z.object({
   // Optional full-length narration/music bed laid over the whole edit.
   audio: z.string().optional(),
   audioVolume: z.number().min(0).max(1).default(1),
-  // Optional separate music bed, auto-ducked under narration when both exist.
+  // Optional separate music bed. `musicVolume` is the music's full level (in
+  // gaps / when nobody is speaking). When narration is present, the tool
+  // analyses the voice track and supplies `musicVolumeKeyframes` — a volume
+  // automation curve that ducks the bed down under speech and lets it swell
+  // back up in the gaps. Real sidechain-style ducking, not a flat level.
   music: z.string().optional(),
   musicVolume: z.number().min(0).max(1).default(0.18),
+  // Per-frame music volume automation (sorted, strictly increasing frames).
+  // When present it overrides `musicVolume`; the renderer interpolates between
+  // points so the duck has smooth attack/release instead of stepping.
+  musicVolumeKeyframes: z
+    .array(
+      z.object({
+        frame: z.number().int().nonnegative(),
+        volume: z.number().min(0).max(1),
+      }),
+    )
+    .optional(),
   shots: z.array(shot).min(1),
   captionStyle: captionStyle.default({}),
 });
