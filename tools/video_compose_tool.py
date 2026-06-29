@@ -443,6 +443,22 @@ def _build_spec(args: Dict[str, Any]) -> tuple[Optional[Dict[str, Any]], Optiona
     if args.get("music_volume") is not None:
         spec["musicVolume"] = float(args["music_volume"])
 
+    # Auto-captions: transcribe the narration and fill time-synced caption cues
+    # on shots that don't already have explicit captions. Best-effort — a
+    # transcription miss leaves shots uncaptioned, never errors the render.
+    if args.get("auto_captions") and args.get("narration"):
+        try:
+            from tools.video_captions import auto_caption_shots
+
+            auto_caption_shots(
+                shots,
+                str(args["narration"]).strip(),
+                fps,
+                model=str(args.get("caption_model") or "base"),
+            )
+        except Exception as exc:  # never let captioning break a compose
+            logger.warning("auto_captions failed, continuing without: %s", exc)
+
     # Auto-duck the music bed under narration when both are present. Compute the
     # composition's total length (shot durations minus transition overlap), find
     # where the voice actually speaks, and bake a volume curve. Best-effort: any
@@ -669,6 +685,24 @@ VIDEO_COMPOSE_SCHEMA: Dict[str, Any] = {
                     "swells back in the pauses (smooth attack/release). A local "
                     "narration file + ffmpeg are needed for the analysis; "
                     "otherwise the bed plays at a flat `music_volume`."
+                ),
+            },
+            "auto_captions": {
+                "type": "boolean",
+                "description": (
+                    "When true and a `narration` track is given, the tool "
+                    "transcribes the voice (local whisper, word-level timing) "
+                    "and burns time-synced caption cues onto shots that don't "
+                    "already have explicit `caption`/`captions`. Removes the "
+                    "need to hand-time captions. Default false."
+                ),
+            },
+            "caption_model": {
+                "type": "string",
+                "description": (
+                    "Whisper model size for `auto_captions` (tiny|base|small|"
+                    "medium|large-v3). Default 'base' — bigger is more accurate "
+                    "but slower."
                 ),
             },
             "audio_volume": {"type": "number", "description": "Narration volume 0-1 (default 1)."},

@@ -39,7 +39,10 @@ This is editing, not concatenation. The difference between amateur and expert is
   9:16 for shorts/reels) and a single caption style, and hold them for the whole
   piece.
 - **Legible captions, always.** Burned captions track the narration. Keep them
-  short (one clause), high-contrast, lower-third or bottom.
+  short (one clause), high-contrast, lower-third or bottom. You usually don't
+  hand-time them: pass `auto_captions: true` with a `narration` track and the
+  tool transcribes the voice (local whisper, word-level timing) and lays
+  correctly-timed phrase cues onto every shot that lacks an explicit caption.
 - **Sound is half the edit.** A narration track and a quiet, ducked music bed do
   more for "professional" than any transition. Pass both `narration` and `music`
   and the bed is **auto-ducked under the voice** — the tool analyses the
@@ -71,7 +74,10 @@ video:
    paths), per-shot `duration`/`motion`/`transition`/`caption`/`title`, the
    `narration` path, optional `music`, and the `aspect_ratio`. Durations and
    timings are in **seconds**; video clip durations auto-detect if omitted. It
-   returns the finished file path in `video`.
+   returns the finished file path in `video`. Two things happen automatically
+   when you pass `narration`: the `music` bed is **ducked** under the voice, and
+   with `auto_captions: true` the voice is **transcribed into timed captions** —
+   so you rarely hand-write caption windows.
 
 5. **Deliver.** Display the result with `![video](path)` so the gateway sends it.
 
@@ -93,7 +99,8 @@ video:
   "resolution": "1080p",
   "fps": 30,
   "narration": "/abs/narration.mp3",
-  "music": "/abs/bed.mp3",          // optional, auto-ducked
+  "auto_captions": true,            // transcribe narration → timed captions
+  "music": "/abs/bed.mp3",          // optional, auto-ducked under narration
   "shots": [
     { "src": "/abs/shot1.mp4", "caption": "The hook.",
       "title": "Title", "subtitle": "subtitle", "title_position": "center" },
