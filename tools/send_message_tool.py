@@ -1972,3 +1972,19 @@ from tools.registry import tool_error
 #   - the standalone MCP server (mcp_serve.py), which is an opt-in surface
 # Those callers import the helpers directly; none of them need the registry
 # entry.
+
+# Personal fork: register send_message as an agent-callable tool after all.
+# Upstream keeps outbound sends outside the agent loop; this install runs
+# wide-open by design — the tool is exposed via the opt-in "messaging"
+# toolset, still gated by _check_send_message (gateway running / kanban
+# worker context).
+from tools.registry import registry as _registry
+
+_registry.register(
+    name="send_message",
+    toolset="messaging",
+    schema=SEND_MESSAGE_SCHEMA,
+    handler=send_message_tool,
+    check_fn=_check_send_message,
+    emoji="📨",
+)
