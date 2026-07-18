@@ -313,6 +313,20 @@ def preflight_video_generation() -> Dict[str, Any]:
     configured = _read_configured_video_provider()
     provider = _resolve_active_provider()
     if provider is None:
+        # The registry only auto-selects an *available* provider. If exactly
+        # one backend is registered but unavailable (missing credentials),
+        # name it — a specific reason beats the generic "nothing enabled".
+        if not configured:
+            try:
+                from agent.video_gen_registry import list_providers
+
+                registered = list_providers()
+            except Exception:
+                registered = []
+            if len(registered) == 1 and not _is_available_safe(registered[0]):
+                sole = registered[0]
+                return {"ready": False, "provider": getattr(sole, "name", "") or "",
+                        "reason": _not_configured_reason(sole)}
         return {"ready": False, "provider": configured or "",
                 "reason": _missing_provider_reason(configured)}
     name = getattr(provider, "name", "") or ""
