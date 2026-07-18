@@ -1,0 +1,43 @@
+name: nylas-email-platform
+label: Email (Nylas)
+kind: platform
+version: 1.0.0
+description: >
+  Nylas v3 email adapter for Hermes Agent. One connected mailbox (= one Nylas
+  grant) for both receive and send: polls Nylas for unread INBOX messages and
+  replies via messages/send with proper threading headers. Alternative to the
+  stock IMAP/SMTP email plugin — both register the platform name "email", so
+  enable only one of the two at a time. The inbound auto-reply channel is
+  opt-in via EMAIL_AUTOREPLY=1; the agent-facing `email` tool and one-shot
+  sends work without it.
+author: BigTech404
+requires_env:
+  - name: NYLAS_API_KEY
+    description: "Nylas application API key (from the Nylas dashboard)"
+    prompt: "Nylas API key"
+    password: true
+  - name: NYLAS_GRANT_ID
+    description: "The connected mailbox's grant id (one inbox = one grant)"
+    prompt: "Nylas grant id"
+    password: false
+optional_env:
+  - name: NYLAS_API_URI
+    description: "Data-region base URL (default https://api.us.nylas.com; EU: https://api.eu.nylas.com)"
+    prompt: "Nylas API URI"
+    password: false
+  - name: EMAIL_ADDRESS
+    description: "The connected mailbox address (used to skip self-mail; recommended)"
+    prompt: "Email address"
+    password: false
+  - name: EMAIL_AUTOREPLY
+    description: "Set to 1 to enable the inbound auto-reply channel (default off)"
+    prompt: "Enable auto-reply channel (1/0)"
+    password: false
+  - name: EMAIL_ALLOWED_USERS
+    description: "Comma-separated list of allowed sender addresses"
+    prompt: "Allowed senders"
+    password: false
+  - name: EMAIL_POLL_INTERVAL
+    description: "Seconds between mailbox checks (default 15)"
+    prompt: "Poll interval"
+    password: false
