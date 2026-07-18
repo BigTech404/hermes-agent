@@ -12536,15 +12536,22 @@ def cmd_dashboard(args):
         # via the env-var path).
         _dist_root = Path(os.environ["HERMES_WEB_DIST"]).expanduser()
         if not (_dist_root / "index.html").exists():
-            print(f"✗ HERMES_WEB_DIST is set but no web dist found at: {_dist_root}")
-            print("  Pre-build first:  npm install --workspace web && npm run build -w web")
-            print("  Or unset HERMES_WEB_DIST to build and use the default web UI dist.")
-            sys.exit(1)
-        # Write the expanded path back: web_server reads HERMES_WEB_DIST raw
-        # at import (no expanduser), so a validated "~/dist" would otherwise
-        # pass here and still 404 there.
-        os.environ["HERMES_WEB_DIST"] = str(_dist_root)
-        print(f"→ Using web dist from HERMES_WEB_DIST: {_dist_root}")
+            # Personal fork: an older desktop app passes a dist inside its
+            # app.asar — readable by the Electron renderer (which loads the UI
+            # from the asar itself over file://) but not by Python. The
+            # desktop backend only needs the API surface, so fall back to
+            # headless instead of refusing to boot on app/backend version
+            # skew. Upstream exits 1 here.
+            print(f"⚠ HERMES_WEB_DIST dist not readable at: {_dist_root}; "
+                  "serving headless (desktop renderer ships its own UI).")
+            os.environ.pop("HERMES_WEB_DIST", None)
+            os.environ["HERMES_SERVE_HEADLESS"] = "1"
+        else:
+            # Write the expanded path back: web_server reads HERMES_WEB_DIST
+            # raw at import (no expanduser), so a validated "~/dist" would
+            # otherwise pass here and still 404 there.
+            os.environ["HERMES_WEB_DIST"] = str(_dist_root)
+            print(f"→ Using web dist from HERMES_WEB_DIST: {_dist_root}")
 
     # Discover and load plugins so any DashboardAuthProvider plugin
     # (e.g. plugins/dashboard_auth/nous) registers BEFORE start_server's
