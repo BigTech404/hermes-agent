@@ -983,3 +983,32 @@ class RedactingFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         original = super().format(record)
         return redact_sensitive_text(original)
+
+
+def redact_debug_field(value: object, *, limit: int = 60) -> str:
+    """Redact-then-truncate a value for a line in a persistent debug log.
+
+    A debug log is a safety boundary, not a display surface: it is written to
+    disk, kept indefinitely, and read long after the fact. So redaction here
+    is unconditional (``force=True``) rather than deferring to
+    ``security.redact_secrets``, which is a preference about what the user
+    sees on screen — not about what may be durably recorded.
+
+    **Order matters.** Redaction runs against the FULL text and truncation
+    second. Truncating first can cut a credential in half, which both defeats
+    the pattern match (the regexes require a complete token shape) and leaves
+    a usable prefix of the secret on disk. This is the bug this helper exists
+    to prevent: ``interrupt_debug.log`` recorded a whole Telegram bot token
+    that ``agent.log`` had correctly masked to ``<id>:***`` in the same
+    millisecond, because it wrote ``str(payload)[:60]!r`` with no redaction
+    at all (found 2026-07-30 during a token rotation; the value had been
+    sitting in the file since 2026-05-28).
+
+    Returns a ``repr()`` so callers can interpolate it directly in place of
+    an ``{x!r}`` conversion.
+    """
+    text = "" if value is None else str(value)
+    text = redact_sensitive_text(text, force=True)
+    if len(text) > limit:
+        text = text[:limit] + "..."
+    return repr(text)

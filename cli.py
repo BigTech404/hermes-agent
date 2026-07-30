@@ -13774,10 +13774,16 @@ class HermesCLI(CLIAgentSetupMixin, CLICommandsMixin, CLIBillingMixin):
                             # an interrupt until the prompt's own timeout expires (#14026).
                             self._clear_active_overlays_for_interrupt()
                             # Debug: log to file (stdout may be devnull from redirect_stdout)
+                            # The message is user input and may be a pasted
+                            # credential, so it is redacted before it reaches
+                            # disk. Import inside the try: if redaction is
+                            # unavailable we write NOTHING rather than falling
+                            # back to the raw value.
                             try:
+                                from agent.redact import redact_debug_field
                                 _dbg = _hermes_home / "interrupt_debug.log"
                                 with open(_dbg, "a", encoding="utf-8") as _f:
-                                    _f.write(f"{time.strftime('%H:%M:%S')} interrupt fired: msg={str(interrupt_msg)[:60]!r}, "
+                                    _f.write(f"{time.strftime('%H:%M:%S')} interrupt fired: msg={redact_debug_field(interrupt_msg)}, "
                                              f"children={len(self.agent._active_children)}, "
                                              f"parent._interrupt={self.agent._interrupt_requested}\n")
                                     for _ci, _ch in enumerate(self.agent._active_children):
@@ -15076,10 +15082,15 @@ class HermesCLI(CLIAgentSetupMixin, CLICommandsMixin, CLIBillingMixin):
                             # Compatibility path for older agents, multimodal
                             # follow-ups, or a turn that finished in the race.
                             self._interrupt_queue.put(payload)
+                            # See the sibling write in the interrupt-fired path:
+                            # payload is raw user input, redacted before disk,
+                            # and we write nothing at all if redaction is
+                            # unavailable.
                             try:
+                                from agent.redact import redact_debug_field
                                 _dbg = _hermes_home / "interrupt_debug.log"
                                 with open(_dbg, "a", encoding="utf-8") as _f:
-                                    _f.write(f"{time.strftime('%H:%M:%S')} ENTER: queued interrupt msg={str(payload)[:60]!r}, "
+                                    _f.write(f"{time.strftime('%H:%M:%S')} ENTER: queued interrupt msg={redact_debug_field(payload)}, "
                                              f"agent_running={self._agent_running}\n")
                             except Exception:
                                 pass
